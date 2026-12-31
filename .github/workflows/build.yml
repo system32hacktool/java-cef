@@ -55,7 +55,6 @@ jobs:
         run: |
           $root = $PWD.Path
           $buildDir = Join-Path $root "jcef_build"
-          # ব্যাকস্ল্যাশ (\) কে ফরওয়ার্ড স্ল্যাশে (/) রূপান্তর করা হয়েছে যাতে CMake Invalid escape error না দেয়
           $cefRoot = (Join-Path $root "third_party\cef") -replace '\\', '/'
 
           New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
@@ -74,40 +73,23 @@ jobs:
           call compile.bat win64
           call make_distrib.bat win64
 
-      - name: Add missing classes to jcef.jar
+      - name: Add CefSSLInfo to jcef.jar
         shell: pwsh
         run: |
           $jars = @(Get-ChildItem binary_distrib\win64 -Recurse -Filter jcef.jar)
           if (-not $jars) { throw "jcef.jar not found" }
-          $src = (Resolve-Path java).Path
+
+          New-Item -ItemType Directory -Force -Path jarfix | Out-Null
+          $sources = (Get-ChildItem java\org\cef\security\*.java).FullName
+          javac -d jarfix -cp "$($jars[0].FullName);third_party\jogamp\jar\*" -sourcepath java $sources
+          if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
           foreach ($jar in $jars) {
-            function Get-Missing {
-              $have = jar tf $jar.FullName
-              Get-ChildItem "$src\org\cef" -Recurse -Filter *.java |
-                Where-Object { $_.Name -ne "package-info.java" } |
-                Where-Object {
-                  $entry = $_.FullName.Substring($src.Length + 1).Replace('\','/') -replace '\.java$','.class'
-                  $have -notcontains $entry
-                }
+            jar uf $jar.FullName -C jarfix org
+            if ($LASTEXITCODE -ne 0) { throw "jar update failed" }
+            if (-not (jar tf $jar.FullName | Select-String "org/cef/security/CefSSLInfo.class")) {
+              throw "CefSSLInfo still missing"
             }
-
-            $missing = @(Get-Missing)
-            if ($missing) {
-              Write-Host "Missing from $($jar.FullName):"
-              $missing | ForEach-Object { Write-Host "  $($_.Name)" }
-
-              $out = "$PWD\jarfix"
-              New-Item -ItemType Directory -Force -Path $out | Out-Null
-              $cp = "$($jar.FullName);$PWD\third_party\jogamp\jar\*"
-              javac -d $out -cp $cp -sourcepath $src $missing.FullName
-              if ($LASTEXITCODE -ne 0) { throw "javac failed" }
-              jar uf $jar.FullName -C $out org
-              if ($LASTEXITCODE -ne 0) { throw "jar update failed" }
-            }
-
-            $left = @(Get-Missing)
-            if ($left) { throw "Still missing: $($left.Name -join ', ')" }
             Write-Host "OK: $($jar.FullName)"
           }
 
