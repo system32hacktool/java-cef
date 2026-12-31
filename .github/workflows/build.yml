@@ -22,7 +22,6 @@ jobs:
           $cefDir = Join-Path $PWD "third_party\cef"
           New-Item -ItemType Directory -Force -Path $cefDir | Out-Null
 
-          # GitHub API ব্যবহার করে H.264 সাপোর্টেড রিলিজ খোঁজা (কোনো URL কাটার ভয় নেই)
           $releases = gh api repos/Brendonovich/cef-builds/releases | ConvertFrom-Json
 
           $asset = $null
@@ -44,7 +43,6 @@ jobs:
           Write-Host "Found H.264 CEF Version: $tagName"
           Write-Host "Downloading: $($asset.browser_download_url)"
 
-          # ডাউনলোড করা CEF ভার্সনের সাথে CMakeLists.txt আপডেট করা যাতে ম্যাচ করে
           (Get-Content "CMakeLists.txt") -replace 'set\(CEF_VERSION\s+"[^"]+"\)', "set(CEF_VERSION `"$tagName`")" | Set-Content "CMakeLists.txt"
 
           curl.exe -fSL "$($asset.browser_download_url)" -o cef.tar.bz2
@@ -55,14 +53,14 @@ jobs:
       - name: Build Native JCEF
         shell: pwsh
         run: |
-          $root = $PWD
+          $root = $PWD.Path
           $buildDir = Join-Path $root "jcef_build"
-          $cefRoot = Join-Path $root "third_party\cef"
+          # ব্যাকস্ল্যাশ (\) কে ফরওয়ার্ড স্ল্যাশে (/) রূপান্তর করা হয়েছে যাতে CMake Invalid escape error না দেয়
+          $cefRoot = (Join-Path $root "third_party\cef") -replace '\\', '/'
 
           New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
           Push-Location $buildDir
           try {
-            # -G ফ্ল্যাগ বাদ দেওয়া হয়েছে যাতে CMake লেটেস্ট Visual Studio অটো-ডিটেক্ট করে
             cmake -A x64 -DCEF_ROOT="$cefRoot" ..
             cmake --build . --config Release
           } finally {
