@@ -22,10 +22,8 @@ jobs:
           $cefDir = Join-Path $PWD "third_party\cef"
           New-Item -ItemType Directory -Force -Path $cefDir | Out-Null
 
-          # Brendonovich/cef-builds থেকে H.264 সাপোর্টেড রিলিজ লিস্ট আনা
-          $apiUrl = "https://github.com" + "Brendonovich/cef-builds/releases"
-          $headers = @{ "User-Agent" = "GitHub-Actions-JCEF-Build" }
-          $releases = Invoke-RestMethod -Uri $apiUrl -Headers $headers
+          # GitHub API থেকে H.264 সাপোর্টেড রিলিজ লিস্ট আনা
+          $releases = gh api repos/Brendonovich/cef-builds/releases | ConvertFrom-Json
 
           $asset = $null
           $tagName = $null
@@ -51,6 +49,8 @@ jobs:
 
           curl.exe -fSL "$($asset.browser_download_url)" -o cef.tar.bz2
           tar -xjf cef.tar.bz2 -C $cefDir --strip-components=1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build Native JCEF
         shell: pwsh
