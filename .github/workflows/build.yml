@@ -22,20 +22,26 @@ jobs:
           $cefDir = Join-Path $PWD "third_party\cef"
           New-Item -ItemType Directory -Force -Path $cefDir | Out-Null
 
-          # JCEF CMakeLists.txt থেকে exact CEF_VERSION বের করা
-          $cmake = Get-Content "CMakeLists.txt" -Raw
-          if ($cmake -match 'set\(CEF_VERSION\s+"([^"]+)"\)') {
-            $cefVersion = $Matches[1]
-          } else {
-            throw "CMakeLists.txt-এ CEF_VERSION পাওয়া যায়নি।"
+          # H.264 ও AAC (proprietary_codecs=true, ffmpeg_branding=Chrome) সহ CEF 158 বাইনারি ডাউনলোড
+          $v1 = "158.0.6+g23f1736+chromium-158.0.8127.89"
+          $v2 = "158.0.7+g8900448+chromium-158.0.8127.108"
+
+          $url1 = "https://github.com{v1}_windows64_minimal.tar.bz2"
+          $url2 = "https://github.com{v2}_windows64_minimal.tar.bz2"
+
+          Write-Host "Trying H.264 CEF v1: $url1"
+          curl.exe -fSL "$url1" -o cef.tar.bz2
+
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "v1 not found, downloading H.264 CEF v2: $url2"
+            curl.exe -fSL "$url2" -o cef.tar.bz2
+            if ($LASTEXITCODE -ne 0) {
+              throw "H.264 CEF binary download failed!"
+            }
+            # CMakeLists.txt-এর ভার্সন আপডেট করা যাতে ম্যাচ করে
+            (Get-Content "CMakeLists.txt") -replace [regex]::Escape($v1), $v2 | Set-Content "CMakeLists.txt"
           }
 
-          $encodedVersion = [System.Uri]::EscapeDataString($cefVersion)
-          $archiveName = "cef_binary_${encodedVersion}_windows64.tar.bz2"
-          $url = "https://cef-builds.spotifycdn.com/$archiveName"
-
-          Write-Host "Downloading: $url"
-          curl.exe -fSL "$url" -o cef.tar.bz2
           tar -xjf cef.tar.bz2 -C $cefDir --strip-components=1
 
       - name: Build Native JCEF
