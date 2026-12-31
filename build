@@ -1,0 +1,119 @@
+name: Build JCEF H264
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout JCEF
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Download H264 CEF Binary
+        shell: pwsh
+        run: |
+          $cefDir = Join-Path $PWD "third_party\cef"
+          New-Item -ItemType Directory -Force -Path $cefDir | Out-Null
+
+          $releases = gh api repos/Brendonovich/cef-builds/releases | ConvertFrom-Json
+
+          $asset = $null
+          $tagName = $null
+
+          foreach ($rel in $releases) {
+            $found = $rel.assets | Where-Object { $_.name -like "*windows64_minimal.tar.bz2" } | Select-Object -First 1
+            if ($found) {
+              $asset = $found
+              $tagName = $rel.tag_name
+              break
+            }
+          }
+
+          if (-not $asset) {
+            throw "No windows64_minimal H.264 CEF release found!"
+          }
+
+          Write-Host "Found H.264 CEF Version: $tagName"
+          Write-Host "Downloading: $($asset.browser_download_url)"
+
+          (Get-Content "CMakeLists.txt") -replace 'set\(CEF_VERSION\s+"[^"]+"\)', "set(CEF_VERSION `"$tagName`")" | Set-Content "CMakeLists.txt"
+
+          curl.exe -fSL "$($asset.browser_download_url)" -o cef.tar.bz2
+          tar -xjf cef.tar.bz2 -C $cefDir --strip-components=1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Native JCEF
+        shell: pwsh
+        run: |
+          $root = $PWD.Path
+          $buildDir = Join-Path $root "jcef_build"
+          # ব্যাকস্ল্যাশ (\) কে ফরওয়ার্ড স্ল্যাশে (/) রূপান্তর করা হয়েছে যাতে CMake Invalid escape error না দেয়
+          $cefRoot = (Join-Path $root "third_party\cef") -replace '\\', '/'
+
+          New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+          Push-Location $buildDir
+          try {
+            cmake -A x64 -DCEF_ROOT="$cefRoot" ..
+            cmake --build . --config Release
+          } finally {
+            Pop-Location
+          }
+
+      - name: Compile Java & Create Package
+        shell: cmd
+        run: |
+          cd tools
+          call compile.bat win64
+          call make_distrib.bat win64
+
+      - name: Add missing classes to jcef.jar
+        shell: pwsh
+        run: |
+          $jars = @(Get-ChildItem binary_distrib\win64 -Recurse -Filter jcef.jar)
+          if (-not $jars) { throw "jcef.jar not found" }
+          $src = (Resolve-Path java).Path
+
+          foreach ($jar in $jars) {
+            function Get-Missing {
+              $have = jar tf $jar.FullName
+              Get-ChildItem "$src\org\cef" -Recurse -Filter *.java |
+                Where-Object { $_.Name -ne "package-info.java" } |
+                Where-Object {
+                  $entry = $_.FullName.Substring($src.Length + 1).Replace('\','/') -replace '\.java$','.class'
+                  $have -notcontains $entry
+                }
+            }
+
+            $missing = @(Get-Missing)
+            if ($missing) {
+              Write-Host "Missing from $($jar.FullName):"
+              $missing | ForEach-Object { Write-Host "  $($_.Name)" }
+
+              $out = "$PWD\jarfix"
+              New-Item -ItemType Directory -Force -Path $out | Out-Null
+              $cp = "$($jar.FullName);$PWD\third_party\jogamp\jar\*"
+              javac -d $out -cp $cp -sourcepath $src $missing.FullName
+              if ($LASTEXITCODE -ne 0) { throw "javac failed" }
+              jar uf $jar.FullName -C $out org
+              if ($LASTEXITCODE -ne 0) { throw "jar update failed" }
+            }
+
+            $left = @(Get-Missing)
+            if ($left) { throw "Still missing: $($left.Name -join ', ')" }
+            Write-Host "OK: $($jar.FullName)"
+          }
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JCEF-Win64-H264
+          path: binary_distrib/win64/
+          if-no-files-found: error
