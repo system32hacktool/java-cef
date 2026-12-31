@@ -22,26 +22,34 @@ jobs:
           $cefDir = Join-Path $PWD "third_party\cef"
           New-Item -ItemType Directory -Force -Path $cefDir | Out-Null
 
-          # H.264 ও AAC (proprietary_codecs=true, ffmpeg_branding=Chrome) সহ CEF 158 বাইনারি ডাউনলোড
-          $v1 = "158.0.6+g23f1736+chromium-158.0.8127.89"
-          $v2 = "158.0.7+g8900448+chromium-158.0.8127.108"
+          # Brendonovich/cef-builds থেকে H.264 সাপোর্টেড রিলিজ লিস্ট আনা
+          $apiUrl = "https://github.com" + "Brendonovich/cef-builds/releases"
+          $headers = @{ "User-Agent" = "GitHub-Actions-JCEF-Build" }
+          $releases = Invoke-RestMethod -Uri $apiUrl -Headers $headers
 
-          $url1 = "https://github.com{v1}_windows64_minimal.tar.bz2"
-          $url2 = "https://github.com{v2}_windows64_minimal.tar.bz2"
+          $asset = $null
+          $tagName = $null
 
-          Write-Host "Trying H.264 CEF v1: $url1"
-          curl.exe -fSL "$url1" -o cef.tar.bz2
-
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "v1 not found, downloading H.264 CEF v2: $url2"
-            curl.exe -fSL "$url2" -o cef.tar.bz2
-            if ($LASTEXITCODE -ne 0) {
-              throw "H.264 CEF binary download failed!"
+          foreach ($rel in $releases) {
+            $found = $rel.assets | Where-Object { $_.name -like "*windows64_minimal.tar.bz2" } | Select-Object -First 1
+            if ($found) {
+              $asset = $found
+              $tagName = $rel.tag_name
+              break
             }
-            # CMakeLists.txt-এর ভার্সন আপডেট করা যাতে ম্যাচ করে
-            (Get-Content "CMakeLists.txt") -replace [regex]::Escape($v1), $v2 | Set-Content "CMakeLists.txt"
           }
 
+          if (-not $asset) {
+            throw "No windows64_minimal H.264 CEF release found!"
+          }
+
+          Write-Host "Found H.264 CEF Version: $tagName"
+          Write-Host "Downloading: $($asset.browser_download_url)"
+
+          # ডাউনলোড করা CEF ভার্সনের সাথে CMakeLists.txt আপডেট করা
+          (Get-Content "CMakeLists.txt") -replace 'set\(CEF_VERSION\s+"[^"]+"\)', "set(CEF_VERSION `"$tagName`")" | Set-Content "CMakeLists.txt"
+
+          curl.exe -fSL "$($asset.browser_download_url)" -o cef.tar.bz2
           tar -xjf cef.tar.bz2 -C $cefDir --strip-components=1
 
       - name: Build Native JCEF
