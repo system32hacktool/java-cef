@@ -1,11 +1,15 @@
-name: Build JCEF H264
+name: Build JCEF H264 Linux
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  build-linux:
+    # 22.04 = older glibc, so the result runs on Ubuntu and Parrot
+    runs-on: ubuntu-22.04
+    env:
+      # same CEF version as the Windows jcef.jar (158.0.7)
+      CEF_TAG: "158.0.7+g8900448+chromium-158.0.8127.108"
     steps:
       - name: Checkout JCEF
         uses: actions/checkout@v4
@@ -16,86 +20,60 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Download H264 CEF Binary
-        shell: pwsh
+      - name: Install packages
         run: |
-          $cefDir = Join-Path $PWD "third_party\cef"
-          New-Item -ItemType Directory -Force -Path $cefDir | Out-Null
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build libgtk-3-dev libnss3-dev \
+            libx11-dev libxt-dev libgl1-mesa-dev libasound2-dev
 
-          $releases = gh api repos/Brendonovich/cef-builds/releases | ConvertFrom-Json
-
-          $asset = $null
-          $tagName = $null
-
-          foreach ($rel in $releases) {
-            $found = $rel.assets | Where-Object { $_.name -like "*windows64_minimal.tar.bz2" } | Select-Object -First 1
-            if ($found) {
-              $asset = $found
-              $tagName = $rel.tag_name
-              break
-            }
-          }
-
-          if (-not $asset) {
-            throw "No windows64_minimal H.264 CEF release found!"
-          }
-
-          Write-Host "Found H.264 CEF Version: $tagName"
-          Write-Host "Downloading: $($asset.browser_download_url)"
-
-          (Get-Content "CMakeLists.txt") -replace 'set\(CEF_VERSION\s+"[^"]+"\)', "set(CEF_VERSION `"$tagName`")" | Set-Content "CMakeLists.txt"
-
-          curl.exe -fSL "$($asset.browser_download_url)" -o cef.tar.bz2
-          tar -xjf cef.tar.bz2 -C $cefDir --strip-components=1
+      - name: Download H264 CEF Binary
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p third_party/cef
+          gh release download "$CEF_TAG" -R anomalyco/cef-builds -p '*_linux64_minimal.tar.bz2*'
+          archive="cef_binary_${CEF_TAG}_linux64_minimal.tar.bz2"
+          echo "$(awk '{print $1}' "$archive.sha256")  $archive" | sha256sum -c -
+          tar -xjf "$archive" -C third_party/cef --strip-components=1
+          sed -i -E "s/set\(CEF_VERSION[[:space:]]+\"[^\"]+\"\)/set(CEF_VERSION \"$CEF_TAG\")/" CMakeLists.txt
 
       - name: Build Native JCEF
-        shell: pwsh
         run: |
-          $root = $PWD.Path
-          $buildDir = Join-Path $root "jcef_build"
-          $cefRoot = (Join-Path $root "third_party\cef") -replace '\\', '/'
+          mkdir -p jcef_build
+          cd jcef_build
+          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCEF_ROOT="$GITHUB_WORKSPACE/third_party/cef" ..
+          ninja
 
-          New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
-          Push-Location $buildDir
-          try {
-            cmake -A x64 -DCEF_ROOT="$cefRoot" ..
-            cmake --build . --config Release
-          } finally {
-            Pop-Location
-          }
-
-      - name: Compile Java & Create Package
-        shell: cmd
+      - name: Compile Java and Create Package
         run: |
           cd tools
-          call compile.bat win64
-          call make_distrib.bat win64
+          chmod +x *.sh
+          ./compile.sh linux64
+          ./make_distrib.sh linux64
 
       - name: Add CefSSLInfo to jcef.jar
-        shell: pwsh
         run: |
-          $jars = @(Get-ChildItem binary_distrib\win64 -Recurse -Filter jcef.jar)
-          if (-not $jars) { throw "jcef.jar not found" }
+          jar_path="$(find binary_distrib/linux64 -name jcef.jar | head -n1)"
+          [ -n "$jar_path" ] || { echo "jcef.jar not found"; exit 1; }
+          mkdir -p jarfix
+          javac -d jarfix -cp "$jar_path:third_party/jogamp/jar/*" -sourcepath java java/org/cef/security/*.java
+          jar uf "$jar_path" -C jarfix org
+          jar tf "$jar_path" | grep -F "org/cef/security/CefSSLInfo.class"
 
-          New-Item -ItemType Directory -Force -Path jarfix | Out-Null
-          $sources = (Get-ChildItem java\org\cef\security\*.java).FullName
-          javac -d jarfix -cp "$($jars[0].FullName);third_party\jogamp\jar\*" -sourcepath java $sources
-          if ($LASTEXITCODE -ne 0) { throw "javac failed" }
-
-          foreach ($jar in $jars) {
-            jar uf $jar.FullName -C jarfix org
-            if ($LASTEXITCODE -ne 0) { throw "jar update failed" }
-            if (-not (jar tf $jar.FullName | Select-String "org/cef/security/CefSSLInfo.class")) {
-              throw "CefSSLInfo still missing"
-            }
-            Write-Host "OK: $($jar.FullName)"
-          }
+      - name: Make jcef-linux folder
+        run: |
+          lib="$(dirname "$(find binary_distrib/linux64 -name libjcef.so | head -n1)")"
+          mkdir -p out/jcef-linux
+          cp -a "$lib/." out/jcef-linux/
+          for f in libcef.so libjcef.so jcef_helper icudtl.dat; do
+            [ -f "out/jcef-linux/$f" ] || { echo "$f missing"; exit 1; }
+          done
+          # tar keeps the executable permissions
+          tar -czf jcef-linux.tar.gz -C out jcef-linux
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JCEF-Win64-H264
-          path: binary_distrib/win64/
+          name: JCEF-Linux64-H264
+          path: jcef-linux.tar.gz
           if-no-files-found: error
