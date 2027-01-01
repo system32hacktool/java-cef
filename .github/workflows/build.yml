@@ -44,30 +44,23 @@ jobs:
           cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCEF_ROOT="$GITHUB_WORKSPACE/third_party/cef" ..
           ninja
 
-      - name: Compile Java and Create Package
+      - name: Compile Java
         run: |
           cd tools
           chmod +x *.sh
           ./compile.sh linux64
-          ./make_distrib.sh linux64
 
-      - name: Add CefSSLInfo to jcef.jar
-        run: |
-          jar_path="$(find binary_distrib/linux64 -name jcef.jar | head -n1)"
-          [ -n "$jar_path" ] || { echo "jcef.jar not found"; exit 1; }
-          mkdir -p jarfix
-          javac -d jarfix -cp "$jar_path:third_party/jogamp/jar/*" -sourcepath java java/org/cef/security/*.java
-          jar uf "$jar_path" -C jarfix org
-          jar tf "$jar_path" | grep -F "org/cef/security/CefSSLInfo.class"
-
+      # make_distrib.sh is skipped: its Javadoc step fails on the Mac sources.
+      # jcef.jar is not needed here, SecureNet/libs/jcef.jar is already used.
       - name: Make jcef-linux folder
         run: |
-          lib="$(dirname "$(find binary_distrib/linux64 -name libjcef.so | head -n1)")"
           mkdir -p out/jcef-linux
-          cp -a "$lib/." out/jcef-linux/
-          for f in libcef.so libjcef.so jcef_helper icudtl.dat; do
-            [ -f "out/jcef-linux/$f" ] || { echo "$f missing"; exit 1; }
+          cp -a jcef_build/native/Release/. out/jcef-linux/
+          for f in libcef.so libjcef.so jcef_helper icudtl.dat locales; do
+            [ -e "out/jcef-linux/$f" ] || { echo "$f missing"; ls -la out/jcef-linux; exit 1; }
           done
+          # drop debug symbols to keep the .deb small
+          strip --strip-unneeded out/jcef-linux/libcef.so out/jcef-linux/libjcef.so
           # tar keeps the executable permissions
           tar -czf jcef-linux.tar.gz -C out jcef-linux
 
